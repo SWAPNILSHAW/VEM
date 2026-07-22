@@ -1,0 +1,82 @@
+# Vector Entity Modelling (VEM)
+# Project summary:
+# VEM is an AI visibility analytics platform that measures how brands or entities
+# appear inside LLM-generated answers. It queries multiple AI providers, detects
+# brand mentions, scores visibility, tracks sentiment, stores evidence, and
+# presents results in a dashboard.
+#
+# Main technical areas:
+# - Multi-LLM query orchestration
+# - Entity and brand detection
+# - Visibility scoring and ranking
+# - Sentiment analysis
+# - Context relevance and vector-based retrieval
+# - Evidence archiving and recommendation workflows
+# - Dashboard and analysis UI
+#
+# Full project stack:
+# - Frontend: React 19, TypeScript, Vite, React Router, TanStack Query,
+#   ECharts, echarts-for-react
+# - Backend: FastAPI, Uvicorn, Pydantic Settings, SQLAlchemy async,
+#   Celery, HTTPX, Tenacity, python-json-logger, spaCy
+# - Database and storage: SQLite or PostgreSQL, Redis, raw JSON archives,
+#   optional Pinecone vector storage
+# - AI providers: OpenAI, Anthropic, Gemini, with mock providers for local use
+# - Infra and deployment: Docker, Docker Compose, Kubernetes manifests
+# - Testing: pytest, pytest-asyncio, anyio, respx
+#
+# Important frontend packages (managed in frontend/package.json, not by pip):
+# - react
+# - react-dom
+# - react-router-dom
+# - @tanstack/react-query
+# - echarts
+# - echarts-for-react
+# - vite
+# - typescript
+#
+# Key backend API routes:
+# - POST /analyze
+# - POST /v1/runs
+# - GET /v1/runs/{run_id}
+# - GET /v1/brands
+# - GET /v1/brands/{brand_id}/metrics
+# - GET /v1/brands/{brand_id}/evidence
+# - POST /v1/prompt-sets/{prompt_set_id}/execute
+#
+# Generated from backend/pyproject.toml.
+# These are the default backend runtime dependencies for local/dev deployment.
+# Optional provider SDKs, ML packages, and test tooling are listed below as comments.
+
+fastapi>=0.116.0
+uvicorn[standard]>=0.35.0
+pydantic-settings>=2.6.0
+sqlalchemy>=2.0.36
+greenlet>=3.2.4
+aiosqlite>=0.20.0
+asyncpg>=0.30.0
+redis>=5.2.0
+httpx>=0.28.1
+tenacity>=9.0.0
+celery>=5.5.0
+python-json-logger>=2.0.7
+spacy>=3.8.0
+
+# PDF generation
+reportlab>=3.6.12
+
+# Optional provider integrations
+# openai>=1.109.0
+# anthropic>=0.57.1
+# google-genai>=1.30.0
+# pinecone>=7.3.0
+
+# Optional local ML pipelines
+# transformers>=4.57.0
+# torch>=2.8.0
+
+# Optional development and test tooling
+# pytest>=8.3.4
+# pytest-asyncio>=0.25.0
+# anyio>=4.8.0
+# respx>=0.22.0

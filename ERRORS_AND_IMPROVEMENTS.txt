@@ -1,0 +1,336 @@
+VEM ERRORS AND IMPROVEMENTS REPORT
+Generated on: 2026-03-30
+
+1. VALIDATION SUMMARY
+
+Validated during review:
+- Backend tests: 8 passed.
+- Frontend production build: passed.
+- Frontend build warning: large chunk warning from Vite/Rollup.
+
+Environment note:
+- Initial sandboxed runs failed with SQLite disk I/O and esbuild EPERM errors.
+- After rerunning outside sandbox restrictions, those errors disappeared.
+- Conclusion: those specific failures were environment restrictions, not repo code bugs.
+
+
+2. CONFIRMED ERRORS / LOGIC ISSUES
+
+ERROR 1: API accepts an empty provider list and still returns success
+Files:
+- backend/app/models/schemas.py
+- backend/app/api/routes.py
+- backend/app/services/repository.py
+- frontend/src/pages/QueryWorkspacePage.tsx
+
+What is happening:
+- The frontend disables the Analyze button if no providers are selected.
+- But the backend schemas do not require at least one provider.
+- Direct API calls with "providers": [] return HTTP 200.
+- /v1/runs returns a run with status "completed" and zero provider payloads.
+- /analyze returns a completed-looking analysis with empty provider_breakdown.
+
+Why this is a real bug:
+- It allows invalid analytics data into storage.
+- It produces misleading "successful" runs that did not query any model.
+- It can generate recommendations from a run that had no provider responses.
+
+Evidence from review:
+- Direct local API check confirmed both endpoints accepted [] and returned 200.
+
+Recommended fix:
+- Add validation in RunPromptRequest and AnalyzeRequest requiring at least 1 provider.
+- Return 422 for invalid provider lists.
+- Add a backend test for empty providers.
+
+
+ERROR 2: Run status never becomes "failed"
+Files:
+- backend/app/services/repository.py
+
+What is happening:
+- save_run() and get_run() compute only:
+  - "completed" if all provider statuses are success/cached
+  - "partial" for everything else
+- The schema supports "failed", but repository logic never returns it.
+
+Why this matters:
+- A run with all provider failures is not distinguished from a mixed partial-success run.
+- A run with zero providers is currently marked "completed".
+
+Recommended fix:
+- Use:
+  - "completed" when all succeed/cached
+  - "failed" when none succeed
+  - "partial" when some succeed and some fail
+- Add test coverage for all-failed and zero-provider cases.
+
+
+ERROR 3: Frontend source contains visible text-encoding corruption (mojibake)
+Files:
+- frontend/src/App.tsx
+- frontend/src/pages/DashboardPage.tsx
+- frontend/src/pages/QueryWorkspacePage.tsx
+- frontend/src/pages/BrandDashboardPage.tsx
+- frontend/src/pages/EvidenceExplorerPage.tsx
+- frontend/src/pages/GeoInsightsPage.tsx
+- frontend/src/components/ProviderPanel.tsx
+- frontend/src/styles.css
+
+What is happening:
+- Many UI strings and icon/text separators appear as broken characters such as:
+  - "â€¦"
+  - "â€”"
+  - "Â·"
+  - "ðŸ..."
+- These are typical UTF-8 / Windows-1252 encoding mismatch artifacts.
+
+Why this matters:
+- Users will see broken labels, icons, and separators in the interface.
+- It makes the dashboard feel unfinished even if logic is working.
+
+Recommended fix:
+- Re-save affected files as UTF-8 without BOM issues.
+- Replace corrupted literals with clean ASCII or valid Unicode.
+- Review CSS content strings and inline icon text after re-encoding.
+
+
+ERROR 4: Config default for prompt set limit is not actually used
+Files:
+- backend/app/core/config.py
+- backend/app/api/routes.py
+- backend/app/workers/tasks.py
+
+What is happening:
+- config.py defines prompt_set_default_limit = 5
+- route default is hardcoded to 3
+- worker task default is also hardcoded to 3
+
+Why this matters:
+- Runtime behavior does not match configuration.
+- Changing config has no effect on the route/task defaults.
+
+Recommended fix:
+- Use settings.prompt_set_default_limit in both API and worker code.
+- Keep a single source of truth for default execution size.
+
+
+3. IMPORTANT ARCHITECTURAL / PRODUCT RISKS
+
+RISK 1: In-memory vector store is not durable and is not shared between processes
+Files:
+- backend/app/core/runtime.py
+- backend/app/services/vector_store.py
+- backend/app/services/orchestrator.py
+- backend/app/workers/tasks.py
+
+What is happening:
+- Local/default vector search uses InMemoryVectorStore.
+- The API process and Celery worker each build their own runtime.
+- Each process gets a separate in-memory vector store.
+- All vectors disappear on restart.
+
+Impact:
+- similar_evidence() becomes incomplete after restart.
+- API and worker do not share the same semantic memory.
+- Multi-instance deployments cannot rely on vector search consistency.
+
+Recommended improvement:
+- Use Pinecone or another shared persistent vector store in non-trivial environments.
+- Make vector backend selection more visible in health/diagnostics output.
+
+
+RISK 2: app/vem and app/services duplicate the architecture surface
+Files:
+- backend/app/vem/**/*
+- backend/app/services/**/*
+
+What is happening:
+- Most files under app/vem just re-export implementations from app/services.
+
+Impact:
+- New developers may think there are two separate implementations.
+- Refactoring becomes harder because logic is split conceptually across two namespaces.
+
+Recommended improvement:
+- Choose one of these paths:
+  - move implementation fully into app/vem and delete service wrappers
+  - keep app/services as implementation and reduce app/vem to a minimal compatibility layer with clear documentation
+
+
+RISK 3: Full page reloads are used instead of client-side route navigation
+Files:
+- frontend/src/pages/DashboardPage.tsx
+- frontend/src/pages/QueryWorkspacePage.tsx
+- frontend/src/pages/BrandDashboardPage.tsx
+- frontend/src/pages/EvidenceExplorerPage.tsx
+- frontend/src/pages/GeoInsightsPage.tsx
+
+What is happening:
+- Several internal navigations use <a href="/..."> instead of Link/NavLink.
+
+Impact:
+- Causes full page refreshes instead of SPA navigation.
+- Can reset in-memory UI state and TanStack Query cache.
+
+Recommended improvement:
+- Replace internal anchors with react-router Link or NavLink.
+
+
+4. CODE QUALITY / MAINTAINABILITY IMPROVEMENTS
+
+IMPROVEMENT 1: Remove "providers as any" and restore type safety
+Files:
+- frontend/src/pages/QueryWorkspacePage.tsx
+
+Issue:
+- The request payload casts providers as any before sending to analyzeBrand().
+
+Why improve:
+- It hides typing mistakes and weakens the frontend contract with the API.
+
+Suggested action:
+- Define a ProviderName union in shared frontend types and use it in state.
+
+
+IMPROVEMENT 2: Add frontend automated tests
+Files:
+- frontend/src/*
+
+Issue:
+- There are backend tests, but no frontend tests for routing, rendering, or API-state interactions.
+
+Why improve:
+- The UI contains a lot of logic and conditional states.
+- Broken text, filters, or route regressions are easy to miss.
+
+Suggested action:
+- Add Vitest + React Testing Library for:
+  - Query Lab happy path
+  - Evidence filtering
+  - Brand metrics empty state and loaded state
+
+
+IMPROVEMENT 3: Reduce frontend bundle size
+Files:
+- frontend/src/pages/DashboardPage.tsx
+- frontend/src/pages/BrandDashboardPage.tsx
+- frontend/src/package.json dependency graph
+
+Observed:
+- Production build completed with a large chunk warning.
+- One bundle chunk exceeded 1 MB before gzip.
+
+Likely cause:
+- ECharts is heavy and is used in multiple pages.
+
+Suggested action:
+- Lazy-load chart components or use lighter chart modules.
+- Configure manualChunks in Vite/Rollup if needed.
+- Re-check bundle analyzer output after splitting.
+
+
+IMPROVEMENT 4: Improve API error details in frontend
+Files:
+- frontend/src/lib/api.ts
+
+Issue:
+- request() throws only "Request failed: <status>".
+- Backend error detail/body is lost.
+
+Why improve:
+- Troubleshooting becomes harder for users and developers.
+
+Suggested action:
+- Parse error JSON when available and include backend detail in thrown Error.
+
+
+IMPROVEMENT 5: Strengthen edge-case backend validation
+Files:
+- backend/app/models/schemas.py
+- backend/app/api/routes.py
+
+Suggested additions:
+- Require at least 1 provider.
+- Consider max provider count = 3.
+- Consider disallowing duplicate providers.
+- Consider validating brand/domain normalization more strictly.
+
+
+IMPROVEMENT 6: Add tests for custom and failure edge cases
+Files:
+- backend/tests/test_api.py
+
+Missing test areas:
+- empty provider list should fail
+- duplicate providers behavior
+- all-provider failure status should become failed
+- prompt-set default limit consistency
+
+
+IMPROVEMENT 7: Make fallback behavior more explicit in the UI
+Files:
+- frontend/src/App.tsx
+- frontend/src/pages/*
+- backend/app/core/config.py
+
+Issue:
+- The UI says "Mock providers active", but does not explain how that changes realism of outputs.
+
+Why improve:
+- Demo users may interpret mocked visibility results as live provider output.
+
+Suggested action:
+- Surface a stronger banner or environment badge when mock mode is enabled.
+
+
+IMPROVEMENT 8: Review legacy frontend components
+Files:
+- frontend/src/components/StatCard.tsx
+- frontend/src/components/SectionCard.tsx
+- frontend/src/components/SentimentChart.tsx
+
+Issue:
+- These appear to be legacy or compatibility files.
+
+Why improve:
+- They add mental overhead and can confuse contributors about which components are still active.
+
+Suggested action:
+- Remove dead code or document why each compatibility component still exists.
+
+
+5. PRIORITY ORDER
+
+Highest priority:
+1. Reject empty provider lists at the backend level.
+2. Fix run status logic so failed/partial/completed are accurate.
+3. Repair frontend text encoding issues.
+
+Medium priority:
+4. Replace internal anchor links with router navigation.
+5. Unify prompt-set default limit with configuration.
+6. Reduce bundle size and split heavy chart code.
+
+Lower but valuable:
+7. Remove duplicate architecture wrappers or document them clearly.
+8. Add frontend tests.
+9. Clean up legacy frontend components and improve error messaging.
+
+
+6. FINAL REVIEW CONCLUSION
+
+Current state:
+- The project is functional.
+- Backend tests pass.
+- Frontend builds successfully.
+- The overall VEM architecture is clear and coherent.
+
+Main problems found:
+- one confirmed API validation bug (empty providers accepted)
+- one confirmed status-model bug (failed status never emitted)
+- one strong UI quality issue (encoding corruption in strings/icons)
+- several maintainability/performance improvements
+
+So the repository is not fundamentally broken, but it does contain a few important correctness and polish issues that should be addressed before production or client/demo use.
+

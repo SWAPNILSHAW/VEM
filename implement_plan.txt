@@ -1,0 +1,114 @@
+I will review the current backend response schema and frontend rendering paths, then give you a concrete gap report and a detailed implementation roadmap focused on showing per-model prompt/response evidence and analytics.
+
+Read [](file:///e%3A/A%20-%20startup%20Resurgenix-Technologies/VEM-main/backend/app/api/routes.py)
+
+Read [](file:///e%3A/A%20-%20startup%20Resurgenix-Technologies/VEM-main/backend/app/models/schemas.py)
+
+Read [](file:///e%3A/A%20-%20startup%20Resurgenix-Technologies/VEM-main/backend/app/services/orchestrator.py)
+
+Read [](file:///e%3A/A%20-%20startup%20Resurgenix-Technologies/VEM-main/frontend/src/components/ProviderPanel.tsx)
+
+Read [](file:///e%3A/A%20-%20startup%20Resurgenix-Technologies/VEM-main/frontend/src/pages/QueryWorkspacePage.tsx#1-1), lines 1 to 420
+
+Read [](file:///e%3A/A%20-%20startup%20Resurgenix-Technologies/VEM-main/frontend/src/styles.css#1-1), lines 1 to 260
+
+Searched for regex `Analysis failed|Is the backend running|response_text|provider_breakdown|run.providers` (`**/frontend/src/**`), 11 results
+
+Read [](file:///e%3A/A%20-%20startup%20Resurgenix-Technologies/VEM-main/frontend/src/pages/QueryWorkspacePage.tsx#460-460), lines 460 to 560
+
+I confirmed your code already stores provider responses and overall analytics, but the UX does not clearly show the exact asked question per model and does not expose failure reasons clearly. I’ll now align a detailed next-step report to the project’s core problem and your expected evidence-first workflow.
+
+Read [](file:///e%3A/A%20-%20startup%20Resurgenix-Technologies/VEM-main/ERRORS_AND_IMPROVEMENTS.txt#1-1), lines 1 to 260
+
+Read [](file:///e%3A/A%20-%20startup%20Resurgenix-Technologies/VEM-main/docs/problem-statement.md)
+
+Read [](file:///e%3A/A%20-%20startup%20Resurgenix-Technologies/VEM-main/docs/architecture.md)
+
+You are very close, and your core pipeline is already partially there.  
+The detailed report below is focused on your exact goal: user enters brand name -> sees per-model question and per-model response -> analytics computed from those exact responses -> everything visible in frontend.
+
+**Current Reality**
+1. Backend analyze endpoint and full run payload already exist in routes.py, schemas.py, and orchestrator.py.
+2. Frontend already renders per-provider raw response cards in QueryWorkspacePage.tsx and ProviderPanel.tsx.
+3. Main UX gap: users cannot clearly see the exact prompt sent per provider next to each provider response, and errors are too generic (only “backend running?” style) in QueryWorkspacePage.tsx.
+4. Main product gap: evidence traceability is incomplete for trust and explainability, which is the main VEM problem statement in problem-statement.md.
+
+**Gap Against Main Project Problem**
+1. VEM must prove how each model represented the brand.
+2. Right now response text is shown, but model-specific prompt-response trace is not explicit enough for a non-technical user.
+3. Analytics are computed, but the user journey does not strongly connect metric values to source evidence.
+4. Error handling and run states still hide root causes during failed/partial runs, reducing confidence in outputs.
+
+**What You Should Build Next (Detailed Roadmap)**
+
+**Phase 1: Evidence-First Query Transparency (Highest Priority)**
+1. Show explicit “Prompt Sent To Model” in each provider card.
+2. Show explicit “Model Response” as separate block (with copy button and expand/collapse).
+3. Show provider request metadata: provider name, model name, latency, status, cache hit, request id.
+4. Show a clear per-provider failure panel: actual backend error_message and status.
+5. Files to update:
+   1. ProviderPanel.tsx
+   2. QueryWorkspacePage.tsx
+   3. api.ts
+
+**Phase 2: Strong Analytics-Evidence Linkage**
+1. Every provider metric row in “Provider Breakdown” should include “View Evidence” action that scrolls to that provider raw card.
+2. Each computed metric should show a short formula tooltip:
+   1. Visibility score source
+   2. Mention count source
+   3. Sentiment source windows
+3. Add brand mention highlight in response text to show why mention_count exists.
+4. Add “Why this rank?” explanation per provider.
+5. Files to update:
+   1. QueryWorkspacePage.tsx
+   2. ProviderPanel.tsx
+   3. analysis.py (if explanation fields need extension)
+
+**Phase 3: Reliability and Correctness Fixes (Must-Have)**
+1. Enforce providers list validation in backend (at least one provider) so invalid runs are blocked.
+2. Fix run status logic to distinguish completed, partial, failed correctly.
+3. Improve frontend API error messaging by surfacing backend detail instead of only status code.
+4. Normalize encoding/mojibake strings in UI text to avoid broken labels and separators.
+5. Key references:
+   1. schemas.py
+   2. repository.py
+   3. api.ts
+   4. ERRORS_AND_IMPROVEMENTS.txt
+
+**Phase 4: Product Completeness for Core VEM Vision**
+1. Add history view per brand: previous runs with prompt, providers, score deltas.
+2. Add “model disagreement index” to show variance across OpenAI/Anthropic/Gemini.
+3. Add context clusters from embeddings with top evidence sentences.
+4. Add “missed opportunity” detector when site is absent despite strong brand mentions.
+5. Key pages:
+   1. BrandDashboardPage.tsx
+   2. EvidenceExplorerPage.tsx
+   3. GeoInsightsPage.tsx
+
+**Recommended Data Contract Upgrade (Important)**
+1. In each provider payload, include prompt_text used for that provider.
+2. Keep run-level query and provider-level prompt_text both.
+3. Include analytics_explanations object per provider:
+   1. mention_reason
+   2. sentiment_reason
+   3. rank_reason
+   4. visibility_reason
+4. Include normalized_response_text and original_response_text if post-processing changes text.
+
+**Acceptance Criteria (So You Know It Is Solved)**
+1. User enters brand and clicks analyze.
+2. UI shows, for each model:
+   1. exact prompt sent
+   2. exact response received
+   3. mention/sentiment evidence
+   4. metric values with reason
+3. If one provider fails, user sees exact failure reason but still gets partial results from others.
+4. No generic error message without backend detail.
+5. Analytics cards and evidence cards are visibly connected and auditable.
+
+**Execution Order I Recommend**
+1. Implement Phase 1 and 3 together first.
+2. Then implement Phase 2 linkage.
+3. Then build Phase 4 enhancements.
+
+If you want, next I can implement Phase 1 plus Phase 3 directly in code in one pass and then run full verification end-to-end.

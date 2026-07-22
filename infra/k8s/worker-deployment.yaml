@@ -1,0 +1,24 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vem-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vem-worker
+  template:
+    metadata:
+      labels:
+        app: vem-worker
+    spec:
+      containers:
+        - name: worker
+          image: ghcr.io/example/vem-api:latest
+          command: ["celery", "-A", "app.workers.celery_app.celery_app", "worker", "--loglevel=info"]
+          envFrom:
+            - secretRef:
+                name: vem-secrets
+            - configMapRef:
+                name: vem-config
+

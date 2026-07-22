@@ -1,0 +1,718 @@
+VEM CODEBASE DETAILED EXPLANATION
+Generated on: 2026-03-30
+
+1. HIGH-LEVEL PURPOSE
+
+This repository builds a VEM (Vector Entity Modelling) platform.
+Its goal is to measure how brands appear inside AI-generated answers.
+
+Core business idea:
+- Send the same question to multiple LLM providers.
+- Detect whether a tracked brand appears in each answer.
+- Measure mention count, sentiment, relevance, and visibility.
+- Store evidence and embeddings.
+- Show results in a React dashboard.
+
+Main layers:
+- Frontend: React + TypeScript dashboard and query workspace.
+- Backend: FastAPI API that runs the VEM pipeline.
+- Workers: Celery background worker for prompt-set execution.
+- Storage: SQL database for runs/evidence, Redis cache when available, in-memory or Pinecone vectors.
+- Infra: Docker Compose and Kubernetes deployment manifests.
+
+
+2. TOP-LEVEL FILES
+
+README.md
+- Main project introduction.
+- Explains the VEM idea, repo layout, quick start, endpoints, and production notes.
+
+LICENSE
+- Marks the repo as "All Rights Reserved".
+
+.gitignore
+- Ignores environment files, caches, build artifacts, etc.
+
+.env.example
+- Template for runtime configuration.
+- Contains DB URL, Redis URL, provider model names, archive settings, and feature flags.
+
+docker-compose.yml
+- Defines local services: postgres, redis, backend, worker, frontend.
+- Uses mock providers by default.
+- Good for running the full stack locally.
+
+
+3. DOCUMENTATION FOLDER
+
+docs/problem-statement.md
+- Submission-style explanation of the market/problem being solved.
+
+docs/architecture.md
+- Explains the conceptual VEM flow:
+  User query -> query engine -> entity detection -> visibility -> sentiment -> context modelling -> dashboard.
+- Maps architecture concepts to actual backend/frontend files.
+
+
+4. INFRA FOLDER
+
+infra/k8s/api-deployment.yaml
+- Kubernetes deployment for the backend API.
+- Expects image, secrets, and config map to already exist.
+
+infra/k8s/worker-deployment.yaml
+- Kubernetes deployment for the Celery worker.
+- Runs the worker command from the backend image.
+
+infra/k8s/frontend-deployment.yaml
+- Kubernetes deployment for the frontend Nginx image.
+
+
+5. BACKEND OVERVIEW
+
+Backend stack:
+- FastAPI for HTTP routes
+- SQLAlchemy async ORM
+- SQLite or Postgres
+- Redis cache with in-memory fallback
+- Celery for background work
+- spaCy and optional Hugging Face pipelines for NLP
+- Optional OpenAI embeddings and optional Pinecone vector store
+
+Backend execution flow:
+1. FastAPI starts.
+2. Database tables are created.
+3. Default brands and prompt sets are seeded.
+4. Shared runtime services are created (cache, embeddings, vector store, raw archive, recommendations).
+5. API routes call an orchestrator.
+6. The orchestrator queries providers, detects entities, scores sentiment, writes evidence/embeddings, and stores run data.
+7. Metrics endpoints aggregate saved run data for dashboards.
+
+
+6. BACKEND ROOT FILES
+
+backend/pyproject.toml
+- Python package metadata and dependencies.
+- Declares optional extras for providers, ML, and dev/test tooling.
+- Pytest is configured here.
+
+backend/Dockerfile
+- Builds a Python 3.12 image.
+- Copies pyproject and app code.
+- Installs the backend package.
+- Starts Uvicorn on port 8000.
+
+
+7. BACKEND TESTS
+
+backend/tests/conftest.py
+- Sets up test environment variables.
+- Uses SQLite test DB and local raw archive folder.
+- Creates an async HTTP client against the FastAPI app.
+
+backend/tests/test_api.py
+- Tests run creation, analyze endpoint, custom-brand support, site presence detection, metrics, run detail, and prompt-set execution.
+
+backend/tests/test_cache.py
+- Verifies Redis cache falls back to in-memory storage when Redis is unavailable.
+
+backend/tests/test_entity_pipeline.py
+- Verifies entity detection + sentiment scoring using sample text.
+
+
+8. BACKEND PACKAGE: app/main.py AND APP STARTUP
+
+backend/app/main.py
+- Creates the FastAPI app.
+- Configures CORS.
+- On startup:
+  - configures logging
+  - initializes DB tables
+  - seeds default brands into the DB
+  - builds shared runtime services and stores them in app.state.runtime
+
+Key behavior:
+- Adds localhost/127.0.0.1 variants automatically to allowed frontend origins.
+
+
+9. BACKEND CONFIG, LOGGING, AND RUNTIME
+
+backend/app/core/__init__.py
+- Package marker.
+
+backend/app/core/config.py
+- Defines Settings using pydantic-settings.
+- Contains:
+  - app metadata
+  - DB/Redis/archive locations
+  - API keys
+  - feature flags
+  - model names
+  - retry and concurrency settings
+  - default tracked brands
+
+backend/app/core/logging.py
+- Central logging configuration.
+- Sends logs to console with timestamp, level, logger name, and message.
+
+backend/app/core/runtime.py
+- Dependency construction layer.
+- Builds:
+  - cache backend
+  - embedding service
+  - vector store
+  - raw archive service
+  - recommendation engine
+- Also builds per-request Repository, BrandCatalog, RunOrchestrator, and MetricsService objects for FastAPI dependency injection.
+
+
+10. DATABASE LAYER
+
+backend/app/db/__init__.py
+- Package marker.
+
+backend/app/db/base.py
+- Holds SQLAlchemy declarative base.
+
+backend/app/db/session.py
+- Creates async engine and sessionmaker.
+- Provides dependency to open DB sessions.
+- Creates DB tables on startup through Base.metadata.create_all().
+
+backend/app/db/orm.py
+- SQLAlchemy ORM models for persistent storage.
+
+Main ORM tables:
+- BrandORM: tracked brand profiles.
+- PromptSetORM: reusable prompt suites.
+- QueryRunORM: a top-level analysis run.
+- ProviderResultORM: one provider result inside a run.
+- EntityMentionORM: one detected mention plus sentiment fields.
+- ResponseEmbeddingORM: metadata about stored embeddings.
+
+
+11. API ROUTES
+
+backend/app/api/__init__.py
+- Package marker.
+
+backend/app/api/routes.py
+- Main HTTP API definition.
+
+Endpoints:
+- GET /health
+  Returns app health and app name.
+
+- GET /v1/brands
+  Returns tracked brand catalog from DB.
+
+- POST /analyze and POST /v1/analyze
+  Main summit/demo endpoint.
+  Accepts query + brand info.
+  Resolves brand against catalog or creates a custom tracked brand.
+  Builds a brand-aware analysis prompt.
+  Runs the full orchestrator.
+  Returns a high-level analyze response plus raw run payload.
+
+- GET /v1/prompt-sets
+  Returns saved prompt suites.
+
+- POST /v1/runs
+  Creates a raw multi-provider run directly from a prompt.
+
+- GET /v1/runs/{run_id}
+  Returns saved run details and similar responses from vector search.
+
+- GET /v1/brands/{brand_id}/metrics
+  Aggregates recent metrics for a brand.
+
+- GET /v1/brands/{brand_id}/evidence
+  Returns recent evidence items for a brand.
+
+- POST /v1/prompt-sets/{prompt_set_id}/execute
+  Executes several prompts from a prompt suite and returns the created run IDs.
+
+
+12. BACKEND DATA CONTRACTS
+
+backend/app/models/__init__.py
+- Package marker.
+
+backend/app/models/schemas.py
+- Pydantic request/response models used by API and internal services.
+
+Important schemas:
+- BrandProfile
+- PromptSet
+- ProviderResult
+- EntityMention
+- MentionSentiment
+- ResponseEmbedding
+- EvidenceItem
+- Recommendation
+- RunPromptRequest
+- QueryRunResponse
+- RunDetailResponse
+- BrandMetricsResponse
+- AnalyzeRequest
+- AnalyzeResponse
+
+backend/app/models/domain.py
+- Internal dataclasses for orchestrator processing.
+- ProviderAnalysis holds a provider result plus mentions, sentiments, embeddings.
+- RunAnalysis holds the complete run before persistence.
+
+
+13. LLM ABSTRACTION LAYER
+
+backend/app/llm/__init__.py
+- Package marker.
+
+backend/app/llm/base.py
+- Base adapter abstraction for all LLM providers.
+- Handles:
+  - concurrency limiting
+  - retries
+  - timeout handling
+  - circuit breaker state
+  - cache key generation
+  - mock usage estimation
+  - mock VEM-style provider responses
+
+backend/app/llm/providers/openai.py
+- OpenAI adapter.
+- Uses AsyncOpenAI if API key is configured.
+- Otherwise uses deterministic mock responses.
+
+backend/app/llm/providers/anthropic.py
+- Anthropic adapter.
+- Uses AsyncAnthropic if configured.
+- Otherwise uses mock responses.
+
+backend/app/llm/providers/gemini.py
+- Gemini adapter.
+- Uses Google GenAI client if configured.
+- Otherwise uses mock responses.
+
+
+14. MAIN IMPLEMENTATION LAYER: app/services
+
+Note:
+The actual implementation mostly lives in backend/app/services/.
+The newer backend/app/vem/ package mainly re-exports these implementations so the code matches the VEM architecture naming used in docs.
+
+backend/app/services/__init__.py
+- Package marker.
+
+backend/app/services/brand_catalog.py
+- Stores brand catalog in memory.
+- Resolves brand names/aliases/products to brand IDs.
+- Performs exact match scanning on provider response text.
+
+backend/app/services/cache.py
+- Cache abstraction.
+- InMemoryCache stores JSON with TTL in a Python dict.
+- RedisCache uses Redis and falls back to in-memory on connection problems.
+
+backend/app/services/embeddings.py
+- Embedding generator.
+- If enabled and configured, calls OpenAI embeddings.
+- Otherwise creates deterministic hash-based embeddings.
+
+backend/app/services/vector_store.py
+- Vector storage abstraction.
+- InMemoryVectorStore stores vectors in process memory.
+- PineconeVectorStore writes and queries Pinecone.
+- Includes cosine similarity for in-memory search.
+
+backend/app/services/raw_archive.py
+- Stores raw provider payload JSON to disk for evidence/debugging.
+- Archives into RAW_ARCHIVE_DIR/run_id/provider.json.
+
+backend/app/services/entity_detection.py
+- Entity detection service.
+- Loads spaCy model if available, otherwise blank English model with sentencizer.
+- Can optionally load Hugging Face NER pipeline.
+- Detection order:
+  1. exact brand catalog match
+  2. spaCy ORG/PRODUCT entities
+  3. optional Hugging Face NER
+- Also creates context windows around mentions.
+
+backend/app/services/sentiment.py
+- Sentiment scoring service.
+- Uses Hugging Face sentiment pipeline if enabled.
+- Otherwise uses a heuristic positive/negative word list.
+- Returns per-mention sentiment score and confidence.
+
+backend/app/services/recommendations.py
+- Generates GEO recommendations from brand metrics.
+- Produces high/medium/low priority suggestions.
+
+backend/app/services/repository.py
+- Main persistence service.
+- Seeds default brands and prompt sets.
+- Upserts brands.
+- Saves runs/provider results/mentions/embeddings.
+- Fetches a run with nested provider payloads.
+- Builds aggregated brand metrics.
+- Updates run-level recommendations.
+
+Repository metric calculations:
+- coverage = runs mentioning the brand / total runs
+- share_of_voice = brand mentions / all mentions
+- cross_model_coverage = number of providers mentioning the brand / 3
+- average_sentiment = average mention sentiment scores
+- top_topics = frequent significant tokens in mention windows
+- recent_evidence = latest evidence items
+
+backend/app/services/analysis_summary.py
+- Converts raw run data into the high-level AnalyzeResponse used by the frontend.
+- Handles:
+  - tracked brand resolution
+  - prompt text generation
+  - matched brand terms
+  - site/domain detection in responses
+  - provider-by-provider summary objects
+  - visibility score
+  - context relevance
+  - why-not-visible explanations
+
+backend/app/services/metrics.py
+- Thin service wrapper that loads a brand and combines repository metrics with generated recommendations.
+
+backend/app/services/orchestrator.py
+- Core pipeline coordinator.
+
+Main steps inside create_run():
+1. Generate run ID, trace ID, created_at, and prompt hash.
+2. Upsert tracked brands if custom brands are provided.
+3. Create a merged analysis catalog.
+4. Invoke requested providers in parallel.
+5. Normalize response text.
+6. Detect mentions.
+7. Build mention windows.
+8. Score mention sentiment.
+9. Create response embedding and mention embeddings.
+10. Upsert vectors into vector store.
+11. Persist the run to the database.
+12. Build recommendations from current metrics.
+13. Save recommendations back to the run.
+
+similar_evidence():
+- Embeds a piece of text and queries the vector store for similar mention windows for the same brand.
+
+
+15. app/vem PACKAGE
+
+This package is a VEM-named facade over app/services so architecture and file naming look cleaner.
+
+backend/app/vem/__init__.py
+- Package marker.
+
+backend/app/vem/query_engine/__init__.py
+- Re-exports RunOrchestrator.
+
+backend/app/vem/query_engine/orchestrator.py
+- Re-exports app.services.orchestrator.RunOrchestrator.
+
+backend/app/vem/entity_detection/__init__.py
+- Package marker / export helper.
+
+backend/app/vem/entity_detection/catalog.py
+- Re-exports BrandCatalog.
+
+backend/app/vem/entity_detection/service.py
+- Re-exports EntityDetectionService.
+
+backend/app/vem/sentiment/__init__.py
+- Package marker / export helper.
+
+backend/app/vem/sentiment/service.py
+- Re-exports SentimentService.
+
+backend/app/vem/context/__init__.py
+- Package marker / export helper.
+
+backend/app/vem/context/embeddings.py
+- Re-exports EmbeddingService.
+
+backend/app/vem/context/vector_store.py
+- Re-exports VectorStore and builder.
+
+backend/app/vem/context/raw_archive.py
+- Re-exports RawArchiveService.
+
+backend/app/vem/storage/__init__.py
+- Package marker / export helper.
+
+backend/app/vem/storage/repository.py
+- Re-exports Repository.
+
+backend/app/vem/storage/cache.py
+- Re-exports cache backend.
+
+backend/app/vem/visibility/__init__.py
+- Package marker / export helper.
+
+backend/app/vem/visibility/analysis.py
+- Re-exports analyze-response helper functions.
+
+backend/app/vem/visibility/metrics.py
+- Re-exports MetricsService.
+
+backend/app/vem/visibility/recommendations.py
+- Re-exports RecommendationEngine.
+
+
+16. WORKER LAYER
+
+backend/app/workers/__init__.py
+- Package marker.
+
+backend/app/workers/celery_app.py
+- Creates Celery app using Redis as broker/backend.
+
+backend/app/workers/tasks.py
+- Defines execute_prompt_set_task().
+- Creates runtime services manually.
+- Loads prompt set from repository.
+- Executes prompt set prompts one by one via orchestrator.
+- Returns run IDs.
+
+
+17. FRONTEND OVERVIEW
+
+Frontend stack:
+- React 19
+- TypeScript
+- Vite
+- React Router
+- TanStack Query
+- ECharts / echarts-for-react
+
+Frontend flow:
+1. App bootstraps React Query and React Router.
+2. Sidebar routes users to dashboard pages.
+3. Query Lab posts data to /analyze or executes prompt sets.
+4. Brand Analytics and Evidence Explorer fetch aggregated metrics/evidence from backend.
+5. GEO page shows recommendation framework plus brand-specific recommendations.
+
+
+18. FRONTEND ROOT FILES
+
+frontend/package.json
+- Defines frontend dependencies and scripts.
+- Main scripts: dev, build, preview.
+
+frontend/package-lock.json
+- NPM dependency lock file.
+
+frontend/index.html
+- Vite HTML entry file.
+
+frontend/Dockerfile
+- Multi-stage build:
+  - builds frontend with Node
+  - serves static files through Nginx
+
+frontend/nginx.conf
+- SPA-friendly Nginx config using try_files -> index.html.
+
+frontend/tsconfig.json
+- Main TypeScript configuration.
+
+frontend/tsconfig.node.json
+- Node-side TS config for Vite tooling.
+
+frontend/vite.config.ts
+- Enables React plugin and sets dev server port.
+
+
+19. FRONTEND APPLICATION BOOTSTRAP
+
+frontend/src/main.tsx
+- Creates QueryClient.
+- Wraps the app with QueryClientProvider and BrowserRouter.
+
+frontend/src/App.tsx
+- Top-level app shell.
+- Lazy-loads all main pages.
+- Creates sidebar navigation and route definitions.
+
+Routes:
+- /
+- /query
+- /brands
+- /evidence
+- /geo
+
+
+20. FRONTEND SHARED LIBRARY FILES
+
+frontend/src/lib/api.ts
+- Central frontend API client.
+- Contains TypeScript interfaces matching backend responses.
+- Contains request helper and exported API functions:
+  - fetchBrands
+  - fetchPromptSets
+  - createRun
+  - analyzeBrand
+  - fetchBrandMetrics
+  - fetchBrandEvidence
+  - executePromptSet
+
+frontend/src/lib/recentBrands.ts
+- Stores recently used brand IDs in localStorage.
+- Sorts brands so recent ones appear first in UI selectors.
+
+
+21. FRONTEND COMPONENTS
+
+frontend/src/components/ProviderPanel.tsx
+- Displays one provider result card.
+- Shows provider name, model, latency, status, raw response text, detected mentions, and sentiment windows.
+
+frontend/src/components/StatCard.tsx
+- Legacy KPI card helper.
+- Not heavily used now because KPI cards are rendered inline.
+
+frontend/src/components/SectionCard.tsx
+- Backward-compatible re-export of ProviderPanel.
+
+frontend/src/components/SentimentChart.tsx
+- Legacy chart-like component rendered with divs/progress bars.
+- Most sentiment visuals are now inline ECharts instead.
+
+
+22. FRONTEND PAGES
+
+frontend/src/pages/DashboardPage.tsx
+- Landing overview page.
+- Fetches brands and prompt sets.
+- Shows:
+  - tracked brand count
+  - provider count
+  - prompt suite count
+  - provider distribution donut chart
+  - VEM architecture layers
+  - tracked brand cards
+  - quick links into Query Lab
+  - prompt suites list
+  - feature list
+
+frontend/src/pages/QueryWorkspacePage.tsx
+- Main interactive workflow page.
+- Lets user choose:
+  - brand/company
+  - product
+  - official site/domain
+  - guided or manual search mode
+  - provider selection
+- Builds suggested prompts depending on intent:
+  - overview
+  - geo
+  - product
+- Calls analyzeBrand() through TanStack Mutation.
+- Stores recent brand ID on success.
+- Shows:
+  - summary strip
+  - universal search diagnosis
+  - provider breakdown table
+  - GEO recommendations
+  - raw provider response cards
+- Also executes prompt suites.
+
+frontend/src/pages/BrandDashboardPage.tsx
+- Brand-level reporting page.
+- Fetches brands and metrics for selected brand.
+- Shows:
+  - KPI cards
+  - sentiment donut chart
+  - coverage gauge
+  - top topics
+  - recommendations
+  - recent evidence
+
+frontend/src/pages/EvidenceExplorerPage.tsx
+- Evidence browsing page.
+- Fetches evidence for selected brand.
+- Allows filtering by sentiment and provider.
+- Shows evidence cards and provider breakdown.
+
+frontend/src/pages/GeoInsightsPage.tsx
+- GEO education + action page.
+- Shows a static GEO framework and brand-specific recommendations from metrics.
+- Also shows a visibility snapshot and a manual playbook for improvement ideas.
+
+
+23. FRONTEND STYLING
+
+frontend/src/styles.css
+- Main global stylesheet and design system.
+- Defines:
+  - dark visual theme
+  - color variables
+  - typography variables
+  - layout shell
+  - sidebar
+  - cards
+  - forms
+  - badges
+  - provider cards
+  - evidence cards
+  - animations
+  - responsive behavior
+
+Design characteristics:
+- dark, dashboard-style layout
+- glassmorphism cards
+- accent gradients
+- responsive sidebar -> top navigation collapse on small screens
+
+
+24. WHAT HAPPENS DURING A REAL ANALYSIS REQUEST
+
+When a user runs analysis from Query Lab:
+1. Frontend sends POST /analyze.
+2. Backend resolves the brand.
+3. Backend builds a brand-aware prompt.
+4. Orchestrator calls OpenAI, Anthropic, and Gemini adapters.
+5. Provider responses are normalized and optionally archived.
+6. Entity detection finds brand aliases/products in each response.
+7. Sentiment service scores each mention window.
+8. Embedding service creates vectors for the whole response and for each mention window.
+9. Vector store saves those vectors.
+10. Repository stores run, provider results, mentions, and embedding metadata in DB.
+11. Recommendation engine builds GEO guidance.
+12. API returns AnalyzeResponse.
+13. Frontend renders summary cards, provider table, recommendation list, and raw provider cards.
+
+
+25. CURRENT ARCHITECTURAL CHARACTERISTICS
+
+Strengths:
+- Clear end-to-end VEM flow.
+- Good separation between API, orchestration, persistence, and UI.
+- Mock-provider mode makes demos and tests easier.
+- Repository/service structure is easy to follow.
+- Response schemas are explicit and frontend-friendly.
+
+Current design tradeoffs:
+- app/vem is mostly a naming facade over app/services instead of a separate implementation layer.
+- In-memory vector store is convenient for local dev but not durable.
+- Heuristic sentiment and hash embeddings are light-weight fallbacks, not production-grade ML.
+- Frontend is dashboard-rich, but much of the product logic still depends on backend defaults and mock behavior.
+
+
+26. VALIDATION NOTES FROM THIS REVIEW
+
+What I validated:
+- Backend test suite: 8 tests passed when run outside sandbox restrictions.
+- Frontend build: production build succeeded when run outside sandbox restrictions.
+
+Important note:
+- The first sandboxed validation attempt showed SQLite disk I/O and Vite esbuild permission errors.
+- After rerunning unrestricted, both backend tests and frontend build worked.
+- That means those first failures were environment/sandbox related, not actual repository failures.
+

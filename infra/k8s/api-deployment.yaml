@@ -1,0 +1,25 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vem-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: vem-api
+  template:
+    metadata:
+      labels:
+        app: vem-api
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/example/vem-api:latest
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - secretRef:
+                name: vem-secrets
+            - configMapRef:
+                name: vem-config
+

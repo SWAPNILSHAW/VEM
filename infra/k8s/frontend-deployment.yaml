@@ -1,0 +1,20 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vem-frontend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: vem-frontend
+  template:
+    metadata:
+      labels:
+        app: vem-frontend
+    spec:
+      containers:
+        - name: frontend
+          image: ghcr.io/example/vem-frontend:latest
+          ports:
+            - containerPort: 80
+
